@@ -1,0 +1,14 @@
+{
+  "name": "dolphin-hardware",
+  "version": "2.0.0",
+  "description": "Professional JS-to-Binary Hardware Framework",
+  "type": "module",
+  "main": "index.js",
+  "bin": {
+    "dolphin-hw": "./bin/cli.js"
+  },
+  "dependencies": {
+    "acorn": "^8.11.3",
+    "serialport": "^12.0.0"
+  }
+}
