@@ -1,34 +1,48 @@
 /**
- * 🌡️ Smart Sensor Logic
- * 
- * यो प्रोग्रामले:
- * 1. WiFi कनेक्ट गर्छ
- * 2. Analog Pin A0 बाट डाटा पढ्छ
- * 3. यदि भ्यालु ५०० भन्दा माथि गयो भने LED (Pin 13) बाल्छ
- * 4. सिरियल मनिटरमा स्टाटस पठाउँछ
+ * Example: Smart Sensor — read and display an analog sensor with threshold alerts.
+ *
+ * Usage: node examples/smart_sensor.js [port]
+ *
+ * Requires dolphin_bridge.ino flashed to the board.
  */
 
-// @setup
-const ssid = "Your_WiFi_Name";
-const pass = "Your_Password";
+import { Board } from '../index.js';
 
-serial.println("Starting Smart Sensor...");
-wifi.connect(ssid, pass);
+const port      = process.argv[2] || 'COM3';
+const THRESHOLD = 700; // Alert when sensor value exceeds this
+const INTERVAL  = 500; // ms between readings
+const LED_PIN   = 13;
 
-gpio.mode(13, 'OUTPUT');
-const threshold = 500;
+async function main() {
+    await Board.connect(port);
+    console.log(`✅ Connected to ${port}`);
+    console.log(`📡 Streaming A0 every ${INTERVAL}ms | Alert threshold: ${THRESHOLD}\n`);
 
-// @loop
-let sensorValue = adc.read(0); // A0 pin
+    await Board.gpio.mode(LED_PIN, 'OUTPUT');
 
-serial.print("Sensor Value: ");
-serial.println(sensorValue);
+    await Board.adc.stream(0, INTERVAL, async (value) => {
+        const pct     = ((value / 1023) * 100).toFixed(1);
+        const alert   = value > THRESHOLD;
+        const bar     = '█'.repeat(Math.floor(value / 40)).padEnd(26, '░');
 
-if (sensorValue > threshold) {
-    serial.println("⚠️ Warning: High Value Detected!");
-    gpio.write(13, 1); // LED ON
-} else {
-    gpio.write(13, 0); // LED OFF
+        process.stdout.write(
+            `\r[A0] ${String(value).padStart(4)} (${pct.padStart(5)}%)  [${bar}]  ${alert ? '🚨 ALERT' : '       '}`
+        );
+
+        // Light LED on alert
+        await Board.gpio.write(LED_PIN, alert ? 1 : 0);
+    });
+
+    process.on('SIGINT', async () => {
+        console.log('\n\nStopping...');
+        await Board.adc.stop(0);
+        await Board.gpio.write(LED_PIN, 0);
+        await Board.disconnect();
+        process.exit(0);
+    });
 }
 
-delay(1000); // १ सेकेन्डको पज
+main().catch((e) => {
+    console.error('❌', e.message);
+    process.exit(1);
+});

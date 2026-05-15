@@ -1,26 +1,24 @@
-'use strict';
-
-const { execSync, spawn } = require('child_process');
-const fs   = require('fs');
-const path = require('path');
-const os   = require('os');
+import { execSync, spawn } from 'child_process';
+import fs   from 'fs';
+import path from 'path';
+import os   from 'os';
 
 /**
- * BoardCompiler — Compiles generated C++ to binary using arduino-cli.
+ * BoardCompiler — Compiles generated C++ to a board binary using arduino-cli.
  *
  * Flow:
- *   C++ source
+ *   C++ source string
  *     → write to temp sketch folder
  *     → arduino-cli compile --fqbn <board>
- *     → .hex / .bin output
+ *     → binary output (.hex / .bin / .uf2)
  */
-class BoardCompiler {
+export class BoardCompiler {
     constructor(boardConfig) {
-        this.board = boardConfig;
+        this.board   = boardConfig;
         this._tmpDir = null;
     }
 
-    // ─── Check toolchain ─────────────────────────────────────────────────────
+    // ── Toolchain check ───────────────────────────────────────────────────────
 
     static checkArduinoCLI() {
         try {
@@ -29,78 +27,74 @@ class BoardCompiler {
         } catch {
             return {
                 ok: false,
-                error: 'arduino-cli not found. Install from: https://arduino.github.io/arduino-cli/'
+                error: 'arduino-cli not found. Install from: https://arduino.github.io/arduino-cli/\n  Windows: winget install ArduinoSA.CLI',
             };
         }
     }
 
-    // ─── Compile ─────────────────────────────────────────────────────────────
+    // ── Compile ───────────────────────────────────────────────────────────────
 
     /**
      * Compile C++ source code for the target board.
-     * @param {string} cppSource  Generated C++ code
-     * @param {object} options
-     * @param {string} [options.sketchName]  Name for the sketch (default: 'dolphin_sketch')
-     * @param {boolean} [options.verbose]    Show compiler output
-     * @returns {Promise<{ binaryPath, size }>}
+     *
+     * @param {string} cppSource   Generated C++ code
+     * @param {object} [options]
+     * @param {string}  [options.sketchName]  Name for the sketch (default: 'dolphin_sketch')
+     * @param {boolean} [options.verbose]     Show compiler output
+     * @returns {Promise<{ binaryPath: string, size: number, sketchDir: string, buildDir: string }>}
      */
     async compile(cppSource, options = {}) {
         const sketchName = options.sketchName || 'dolphin_sketch';
-        const verbose    = options.verbose || false;
+        const verbose    = options.verbose    || false;
 
-        // Create temp sketch directory
-        // arduino-cli requires folder name === sketch name
-        this._tmpDir = path.join(os.tmpdir(), `dolphin_hw_${Date.now()}`);
+        // arduino-cli requires the folder name === sketch name
+        this._tmpDir    = path.join(os.tmpdir(), `dolphin_hw_${Date.now()}`);
         const sketchDir = path.join(this._tmpDir, sketchName);
         fs.mkdirSync(sketchDir, { recursive: true });
 
-        // Write .ino file (arduino-cli accepts .ino or .cpp inside sketch dir)
         const sketchFile = path.join(sketchDir, `${sketchName}.ino`);
         fs.writeFileSync(sketchFile, cppSource, 'utf8');
 
-        console.log(`[DolphinHW] Compiling for ${this.board.name}...`);
-        if (verbose) console.log(`  Sketch: ${sketchFile}`);
+        if (verbose) console.log(`[BoardCompiler] Sketch written to: ${sketchFile}`);
+        console.log(`[BoardCompiler] Compiling for ${this.board.name} (${this.board.fqbn})...`);
 
-        // Run arduino-cli compile
         const buildDir = path.join(this._tmpDir, 'build');
         fs.mkdirSync(buildDir, { recursive: true });
 
-        const args = [
-            'compile',
-            '--fqbn', this.board.fqbn,
-            '--build-path', buildDir,
-            sketchDir,
-        ];
+        const args = ['compile', '--fqbn', this.board.fqbn, '--build-path', buildDir, sketchDir];
         if (verbose) args.push('--verbose');
 
         await this._runCommand('arduino-cli', args, verbose);
 
-        // Find output binary
+        // Locate output binary
         const ext      = this.board.extensions.binary;
-        const binFiles = fs.readdirSync(buildDir).filter(f => f.endsWith(ext));
-        if (!binFiles.length) throw new Error(`No ${ext} binary found after compile`);
+        const binFiles = fs.readdirSync(buildDir).filter((f) => f.endsWith(ext));
+        if (!binFiles.length) {
+            throw new Error(`No ${ext} binary found after compilation. Check compiler output.`);
+        }
 
         const binaryPath = path.join(buildDir, binFiles[0]);
         const size       = fs.statSync(binaryPath).size;
 
-        console.log(`[DolphinHW] ✅ Compiled! Binary: ${binaryPath} (${(size/1024).toFixed(1)} KB)`);
+        console.log(`[BoardCompiler] ✅ Compiled! ${(size / 1024).toFixed(1)} KB → ${binaryPath}`);
         return { binaryPath, size, sketchDir, buildDir };
     }
 
-    // ─── Flash ───────────────────────────────────────────────────────────────
+    // ── Flash ─────────────────────────────────────────────────────────────────
 
     /**
-     * Flash binary to connected device.
-     * @param {string} port       Serial port (e.g. COM3 or /dev/ttyUSB0)
-     * @param {string} binaryPath Path to compiled binary
-     * @param {object} options
+     * Flash compiled binary to a connected device.
+     *
+     * @param {string} port        Serial port (e.g. COM3 or /dev/ttyUSB0)
+     * @param {string} binaryPath  Path to compiled binary
+     * @param {object} [options]
+     * @param {boolean} [options.verbose]
      */
     async flash(port, binaryPath, options = {}) {
         const verbose = options.verbose || false;
-        console.log(`[DolphinHW] Flashing to ${port}...`);
+        console.log(`[BoardCompiler] Flashing to ${port}...`);
 
         if (this.board.toolchain === 'arduino-cli') {
-            // arduino-cli upload handles both AVR and ESP32
             const args = [
                 'upload',
                 '--fqbn', this.board.fqbn,
@@ -111,7 +105,6 @@ class BoardCompiler {
             await this._runCommand('arduino-cli', args, verbose);
 
         } else if (this.board.flashTool === 'esptool') {
-            // Direct esptool.py for ESP32/ESP8266
             const args = [
                 '--chip', this.board.mcu,
                 '--port', port,
@@ -121,10 +114,10 @@ class BoardCompiler {
             await this._runCommand('esptool.py', args, verbose);
         }
 
-        console.log(`[DolphinHW] ✅ Flashed! Device is running your code.`);
+        console.log('[BoardCompiler] ✅ Flashed! Device is running your code.');
     }
 
-    // ─── Compile + Flash in one step ─────────────────────────────────────────
+    // ── Compile + Flash ───────────────────────────────────────────────────────
 
     async compileAndFlash(cppSource, port, options = {}) {
         const result = await this.compile(cppSource, options);
@@ -132,15 +125,16 @@ class BoardCompiler {
         return result;
     }
 
-    // ─── Cleanup ─────────────────────────────────────────────────────────────
+    // ── Cleanup ───────────────────────────────────────────────────────────────
 
     cleanup() {
         if (this._tmpDir && fs.existsSync(this._tmpDir)) {
             fs.rmSync(this._tmpDir, { recursive: true, force: true });
         }
+        this._tmpDir = null;
     }
 
-    // ─── Internal ────────────────────────────────────────────────────────────
+    // ── Internal ──────────────────────────────────────────────────────────────
 
     _runCommand(cmd, args, verbose) {
         return new Promise((resolve, reject) => {
@@ -148,25 +142,26 @@ class BoardCompiler {
             const out  = [];
             const err  = [];
 
-            proc.stdout.on('data', d => {
+            proc.stdout.on('data', (d) => {
                 const s = d.toString();
                 out.push(s);
                 if (verbose) process.stdout.write(s);
             });
-            proc.stderr.on('data', d => {
+            proc.stderr.on('data', (d) => {
                 const s = d.toString();
                 err.push(s);
                 if (verbose) process.stderr.write(s);
             });
-            proc.on('close', code => {
-                if (code === 0) resolve(out.join(''));
-                else reject(new Error(
-                    `Command failed (exit ${code}):\n${err.join('')}`
-                ));
+            proc.on('close', (code) => {
+                if (code === 0) {
+                    resolve(out.join(''));
+                } else {
+                    reject(new Error(`${cmd} exited with code ${code}:\n${err.join('')}`));
+                }
             });
-            proc.on('error', e => reject(new Error(`Cannot run ${cmd}: ${e.message}`)));
+            proc.on('error', (e) =>
+                reject(new Error(`Cannot execute "${cmd}": ${e.message}`))
+            );
         });
     }
 }
-
-module.exports = { BoardCompiler };

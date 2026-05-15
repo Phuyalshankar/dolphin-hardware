@@ -1,0 +1,216 @@
+name: Build & Release Firmware
+
+on:
+  push:
+    tags:
+      - 'v*'           # v2.1.0, v2.2.0, etc. — triggers a release
+  workflow_dispatch:   # Manual trigger from GitHub UI
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.1.0)'
+        required: true
+        default: 'v2.1.0'
+
+jobs:
+  # ── Job 1: Compile firmware for all boards in parallel ──────────────────────
+  build:
+    name: Compile — ${{ matrix.board.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        board:
+          - id: esp8266
+            name: ESP8266 (NodeMCU)
+            fqbn: esp8266:esp8266:nodemcuv2
+            platform: esp8266:esp8266
+            platform_url: https://arduino.esp8266.com/stable/package_esp8266com_index.json
+            artifact_name: dolphin_bridge_esp8266
+            binary_ext: .bin
+
+          - id: esp32
+            name: ESP32
+            fqbn: esp32:esp32:esp32
+            platform: esp32:esp32
+            platform_url: https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+            artifact_name: dolphin_bridge_esp32
+            binary_ext: .bin
+
+          - id: uno
+            name: Arduino Uno
+            fqbn: arduino:avr:uno
+            platform: arduino:avr
+            platform_url: ''
+            artifact_name: dolphin_bridge_uno
+            binary_ext: .hex
+
+          - id: mega
+            name: Arduino Mega 2560
+            fqbn: arduino:avr:mega
+            platform: arduino:avr
+            platform_url: ''
+            artifact_name: dolphin_bridge_mega
+            binary_ext: .hex
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install arduino-cli
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: Configure arduino-cli
+        run: |
+          arduino-cli config init
+          if [ -n "${{ matrix.board.platform_url }}" ]; then
+            arduino-cli config set board_manager.additional_urls "${{ matrix.board.platform_url }}"
+          fi
+          arduino-cli core update-index
+
+      - name: Install board platform
+        run: |
+          arduino-cli core install "${{ matrix.board.platform }}"
+
+      - name: Install ArduinoJson library (required by dolphin_bridge)
+        run: |
+          arduino-cli lib install "ArduinoJson"
+
+      - name: Compile firmware
+        run: |
+          mkdir -p build_output
+          arduino-cli compile \
+            --fqbn "${{ matrix.board.fqbn }}" \
+            --output-dir build_output \
+            firmware/dolphin_bridge/dolphin_bridge.ino
+          echo "=== Build output ==="
+          ls -lh build_output/
+
+      - name: Rename binary for release
+        run: |
+          EXT="${{ matrix.board.binary_ext }}"
+          NAME="${{ matrix.board.artifact_name }}"
+
+          # arduino-cli names the output after the sketch folder
+          SRC=$(ls build_output/dolphin_bridge.ino*${EXT} 2>/dev/null | head -1)
+          if [ -z "$SRC" ]; then
+            SRC=$(ls build_output/*${EXT} 2>/dev/null | head -1)
+          fi
+
+          if [ -z "$SRC" ]; then
+            echo "ERROR: No binary found in build_output/"
+            ls build_output/
+            exit 1
+          fi
+
+          cp "$SRC" "build_output/${NAME}${EXT}"
+          echo "BINARY_PATH=build_output/${NAME}${EXT}" >> $GITHUB_ENV
+          echo "BINARY_NAME=${NAME}${EXT}"              >> $GITHUB_ENV
+          echo "Built: build_output/${NAME}${EXT}"
+          ls -lh "build_output/${NAME}${EXT}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.board.artifact_name }}
+          path: ${{ env.BINARY_PATH }}
+          retention-days: 7
+
+  # ── Job 2: Create GitHub Release and upload all binaries ────────────────────
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "TAG=${{ github.event.inputs.tag }}" >> $GITHUB_OUTPUT
+          else
+            echo "TAG=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Download all firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release_files
+          merge-multiple: true
+
+      - name: Show release files
+        run: |
+          echo "=== Files to release ==="
+          ls -lh release_files/
+
+      - name: Generate release notes
+        id: notes
+        run: |
+          TAG="${{ steps.tag.outputs.TAG }}"
+          cat > release_notes.md << EOF
+          # 🐬 Dolphin Hardware $TAG — Pre-compiled Firmware
+
+          Flash your board **without Arduino IDE** using a single command:
+
+          \`\`\`bash
+          # ESP8266 / NodeMCU
+          dolphin-hw setup esp8266 COM5
+
+          # ESP32
+          dolphin-hw setup esp32 /dev/ttyUSB0
+
+          # Arduino Uno
+          dolphin-hw setup uno COM3
+
+          # Arduino Mega
+          dolphin-hw setup mega COM3
+
+          # Auto-install esptool if missing:
+          dolphin-hw setup esp8266 COM5 --install-tools
+          \`\`\`
+
+          ## Included firmware files
+
+          | File | Board | Flash tool |
+          |------|-------|-----------|
+          | \`dolphin_bridge_esp8266.bin\` | ESP8266 / NodeMCU | esptool.py |
+          | \`dolphin_bridge_esp32.bin\`   | ESP32             | esptool.py |
+          | \`dolphin_bridge_uno.hex\`     | Arduino Uno       | avrdude |
+          | \`dolphin_bridge_mega.hex\`    | Arduino Mega 2560 | avrdude |
+
+          ## Manual flash (without CLI)
+
+          **ESP boards:**
+          \`\`\`bash
+          pip install esptool
+          esptool.py --port COM5 write_flash 0x0 dolphin_bridge_esp8266.bin
+          \`\`\`
+
+          **Arduino boards:**
+          \`\`\`bash
+          avrdude -c arduino -p atmega328p -P COM3 -b 115200 -U flash:w:dolphin_bridge_uno.hex:i
+          \`\`\`
+          EOF
+          echo "NOTES_FILE=release_notes.md" >> $GITHUB_OUTPUT
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.TAG }}
+          name: "🐬 Dolphin Hardware ${{ steps.tag.outputs.TAG }}"
+          body_path: release_notes.md
+          draft: false
+          prerelease: false
+          files: |
+            release_files/dolphin_bridge_esp8266.bin
+            release_files/dolphin_bridge_esp32.bin
+            release_files/dolphin_bridge_uno.hex
+            release_files/dolphin_bridge_mega.hex
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

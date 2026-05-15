@@ -1,6 +1,6 @@
 // @setup
 gpio.mode(13, 'OUTPUT');
-serial.println("Dolphin Hardware booting...");
+serial.println("🐬 Dolphin Hardware: Blink starting...");
 
 // @loop
 gpio.write(13, 1);

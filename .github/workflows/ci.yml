@@ -1,0 +1,206 @@
+name: CI — Lint & Validate
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  validate:
+    name: Validate JS modules
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Check ESM consistency (no require() allowed)
+        run: |
+          echo "Checking for CJS require() in JS source files..."
+          if grep -rn "require(" --include="*.js" \
+               --exclude-dir=node_modules \
+               --exclude-dir=".github" .; then
+            echo ""
+            echo "ERROR: Found require() calls in ESM package."
+            echo "All files must use ESM import/export."
+            exit 1
+          fi
+          echo "✅ No require() found — all files are ESM."
+
+      - name: Check all exports resolve
+        run: |
+          node --input-type=module << 'EOF'
+          import { HardwareRuntime, Board, DolphinAbsolute, JSToCpp, BoardCompiler,
+                   getBoard, listBoards, BOARDS, setupBoard, detectTools } from './index.js';
+
+          const checks = {
+            HardwareRuntime, Board, DolphinAbsolute,
+            JSToCpp, BoardCompiler,
+            getBoard, listBoards, BOARDS,
+            setupBoard, detectTools
+          };
+
+          let ok = true;
+          for (const [name, val] of Object.entries(checks)) {
+            if (!val) {
+              console.error('MISSING export:', name);
+              ok = false;
+            } else {
+              console.log('✅', name);
+            }
+          }
+          if (!ok) process.exit(1);
+          console.log('\nAll exports OK.');
+          EOF
+
+      - name: Validate CLI entrypoint
+        run: |
+          node bin/cli.js --help || node bin/cli.js 2>&1 | grep -q "DOLPHIN" && echo "✅ CLI loads OK"
+
+      - name: Test JSToCpp transpiler
+        run: |
+          node --input-type=module << 'EOF'
+          import { JSToCpp } from './compiler/JSToCpp.js';
+          import { getBoard } from './compiler/boards.js';
+
+          const board = getBoard('uno');
+          const transpiler = new JSToCpp(board);
+
+          const src = `
+          // @setup
+          gpio.mode(13, 'OUTPUT');
+
+          // @loop
+          gpio.write(13, 1);
+          delay(500);
+          gpio.write(13, 0);
+          delay(500);
+          `;
+
+          const cpp = transpiler.transpile(src);
+
+          // Validate output
+          const checks = [
+            ['#include <Arduino.h>', 'Arduino include'],
+            ['void setup()',         'setup() function'],
+            ['void loop()',          'loop() function'],
+            ['pinMode(13, OUTPUT)',  'gpio.mode → pinMode'],
+            ['digitalWrite(13, HIGH)','gpio.write(1) → HIGH'],
+            ['digitalWrite(13, LOW)', 'gpio.write(0) → LOW'],
+            ['delay(500)',           'delay passthrough'],
+          ];
+
+          let ok = true;
+          for (const [pattern, label] of checks) {
+            if (cpp.includes(pattern)) {
+              console.log('✅', label);
+            } else {
+              console.error('❌ MISSING:', label, '→', pattern);
+              ok = false;
+            }
+          }
+
+          if (!ok) {
+            console.error('\nGenerated C++:\n', cpp);
+            process.exit(1);
+          }
+          console.log('\n✅ JSToCpp transpiler works correctly.');
+          EOF
+
+      - name: Test BinaryProtocol encode/decode roundtrip
+        run: |
+          node --input-type=module << 'EOF'
+          import { encode, decode, CMD } from './core/BinaryProtocol.js';
+
+          const payload = { pin: 13, value: 1, _id: 42 };
+          const buf = encode(CMD.GPIO_WRITE, payload);
+
+          // Must be a Buffer
+          if (!Buffer.isBuffer(buf)) throw new Error('encode() must return Buffer');
+
+          const result = decode(buf);
+
+          if (!result.valid)        throw new Error('decode() returned invalid: ' + result.error);
+          if (result.cmd !== CMD.GPIO_WRITE) throw new Error('CMD mismatch');
+          if (result.payload._id  !== 42)   throw new Error('payload._id mismatch');
+          if (result.payload.pin  !== 13)   throw new Error('payload.pin mismatch');
+          if (result.payload.value !== 1)   throw new Error('payload.value mismatch');
+
+          console.log('✅ BinaryProtocol encode/decode roundtrip OK');
+
+          // Test bad checksum detection
+          const tampered = Buffer.from(buf);
+          tampered[tampered.length - 1] ^= 0xFF; // corrupt checksum
+          const bad = decode(tampered);
+          if (bad.valid) throw new Error('Bad checksum should be rejected');
+          if (bad.error !== 'bad_checksum') throw new Error('Wrong error: ' + bad.error);
+
+          console.log('✅ Bad checksum correctly rejected');
+
+          // Test too-short packet
+          const tooShort = decode(Buffer.from([0xD0, 0x4C]));
+          if (tooShort.valid) throw new Error('Short packet should be invalid');
+          console.log('✅ Short packet correctly rejected');
+
+          console.log('\n✅ BinaryProtocol all checks passed.');
+          EOF
+
+      - name: Test BytecodeCompiler
+        run: |
+          node --input-type=module << 'EOF'
+          import { BytecodeCompiler } from './compiler/BytecodeCompiler.js';
+
+          const compiler = new BytecodeCompiler();
+          const binary = compiler.compile(`
+            gpio.write(13, 1);
+            delay(500);
+            gpio.write(13, 0);
+          `);
+
+          if (!Buffer.isBuffer(binary)) throw new Error('Must return Buffer');
+          if (binary.length === 0)      throw new Error('Binary must not be empty');
+
+          // Check opcodes
+          if (binary[0] !== 0x22) throw new Error('First opcode should be 0x22 (GPIO_WRITE)');
+
+          console.log('✅ BytecodeCompiler output:', binary.length, 'bytes');
+          console.log('✅ BytecodeCompiler works correctly.');
+          EOF
+
+      - name: Test board configs
+        run: |
+          node --input-type=module << 'EOF'
+          import { getBoard, listBoards, BOARDS } from './compiler/boards.js';
+
+          const boards = listBoards();
+          if (boards.length === 0) throw new Error('No boards defined');
+
+          for (const board of boards) {
+            if (!board.fqbn)       throw new Error(`Board ${board.id} missing fqbn`);
+            if (!board.extensions) throw new Error(`Board ${board.id} missing extensions`);
+            if (!board.toolchain)  throw new Error(`Board ${board.id} missing toolchain`);
+            console.log('✅', board.id, '-', board.name);
+          }
+
+          // getBoard with invalid id should throw
+          try {
+            getBoard('invalid_board_xyz');
+            throw new Error('Should have thrown for invalid board');
+          } catch (e) {
+            if (e.message.includes('Unknown board')) {
+              console.log('✅ getBoard() correctly rejects unknown board');
+            } else throw e;
+          }
+
+          console.log('\n✅ All board configs valid.');
+          EOF

@@ -1,18 +1,16 @@
-'use strict';
-
 /**
- * Board configs — compiler flags, toolchain paths, flash commands
- * 
- * Each board defines:
- *   - name        : display name
- *   - mcu         : microcontroller ID
- *   - fqbn        : Arduino CLI Fully Qualified Board Name
- *   - toolchain   : 'arduino-cli' | 'esptool' | 'arm-gcc'
- *   - flashTool   : flashing method
- *   - extensions  : C++ file extensions
+ * Board configurations — compiler flags, toolchain paths, flash commands.
+ *
+ * Each board object defines:
+ *   name        Display name
+ *   mcu         Microcontroller identifier
+ *   fqbn        Arduino CLI Fully Qualified Board Name
+ *   toolchain   'arduino-cli' | 'esptool'
+ *   flashTool   Flashing method
+ *   extensions  File extensions used during compilation
  */
 
-const BOARDS = {
+export const BOARDS = {
 
     // ── Arduino Uno ──────────────────────────────────────────────────────────
     'uno': {
@@ -24,7 +22,7 @@ const BOARDS = {
         protocol:   'arduino',
         baud:       115200,
         extensions: { source: '.cpp', header: '.h', binary: '.hex' },
-        notes:      'Requires arduino-cli installed',
+        notes:      'Requires arduino-cli with arduino:avr core',
     },
 
     // ── Arduino Mega ─────────────────────────────────────────────────────────
@@ -37,6 +35,7 @@ const BOARDS = {
         protocol:   'wiring',
         baud:       115200,
         extensions: { source: '.cpp', header: '.h', binary: '.hex' },
+        notes:      'Requires arduino-cli with arduino:avr core',
     },
 
     // ── ESP32 ─────────────────────────────────────────────────────────────────
@@ -54,6 +53,7 @@ const BOARDS = {
             flashMode:       'dio',
             flashFreq:       '80m',
         },
+        notes: 'Requires arduino-cli with esp32:esp32 core',
     },
 
     // ── ESP8266 ───────────────────────────────────────────────────────────────
@@ -66,6 +66,7 @@ const BOARDS = {
         protocol:   'esp8266',
         baud:       115200,
         extensions: { source: '.cpp', header: '.h', binary: '.bin' },
+        notes:      'Requires arduino-cli with esp8266:esp8266 core',
     },
 
     // ── Raspberry Pi Pico (RP2040) ────────────────────────────────────────────
@@ -78,6 +79,7 @@ const BOARDS = {
         protocol:   'picotool',
         baud:       1200,
         extensions: { source: '.cpp', header: '.h', binary: '.uf2' },
+        notes:      'Requires arduino-cli with rp2040:rp2040 core',
     },
 
     // ── STM32 (Blue Pill) ────────────────────────────────────────────────────
@@ -90,20 +92,29 @@ const BOARDS = {
         protocol:   'stlink',
         baud:       115200,
         extensions: { source: '.cpp', header: '.h', binary: '.bin' },
+        notes:      'Requires STM32 support in arduino-cli',
     },
 };
 
-function getBoard(id) {
+/**
+ * Get a board config by its short ID.
+ * @param {string} id  e.g. 'uno', 'esp32', 'pico'
+ * @returns {object}
+ * @throws {Error} if the board is not found
+ */
+export function getBoard(id) {
     const board = BOARDS[id.toLowerCase()];
     if (!board) {
         const valid = Object.keys(BOARDS).join(', ');
-        throw new Error(`Unknown board: "${id}". Valid boards: ${valid}`);
+        throw new Error(`Unknown board: "${id}". Valid options: ${valid}`);
     }
-    return board;
+    return { id: id.toLowerCase(), ...board };
 }
 
-function listBoards() {
+/**
+ * List all supported boards.
+ * @returns {Array<object>}
+ */
+export function listBoards() {
     return Object.entries(BOARDS).map(([id, b]) => ({ id, ...b }));
 }
-
-module.exports = { BOARDS, getBoard, listBoards };

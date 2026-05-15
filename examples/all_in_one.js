@@ -1,44 +1,57 @@
+/**
+ * Example: All-in-One — hardware + HTTP API in a single script.
+ *
+ * Usage: node examples/all_in_one.js [port] [serverPort]
+ *   node examples/all_in_one.js COM5 8080
+ *
+ * Requires dolphin_bridge.ino and express (`npm install express`).
+ */
+
 import { DolphinIoT } from '../DolphinIoT.js';
 
-// १. फ्रेमवर्क इन्स्ट्यान्स
-const iot = new DolphinIoT({
-    port: 'COM5',       // NodeMCU Port
-    serverPort: 8080    // API Port
-});
+const port       = process.argv[2] || 'COM5';
+const serverPort = parseInt(process.argv[3] || '8080', 10);
 
-// २. माइक्रो-कन्ट्रोलर लजिक (Microcontroller Programming)
+const iot = new DolphinIoT({ port, serverPort });
+
+// Hardware logic — runs once connected
 iot.hardware((gpio, adc) => {
-    // NodeMCU built-in LED
-    const led = 2;
-    gpio.mode(led, 'OUTPUT');
-    
-    // LED लाई हरेक २ सेकेन्डमा टगल गर्ने (Autonomous logic)
+    const LED = 2;
+    gpio.mode(LED, 'OUTPUT');
+
     let state = 0;
     setInterval(async () => {
-        state = state === 0 ? 1 : 0;
-        await gpio.write(led, state);
-        console.log(`[BOARD] LED Toggled: ${state === 0 ? 'ON' : 'OFF'}`);
+        state ^= 1;
+        await gpio.write(LED, state);
+        console.log(`[BOARD] LED: ${state ? 'ON' : 'OFF'}`);
     }, 2000);
 });
 
-// ३. सर्भर र API लजिक
+// REST API
 iot.api((app, board) => {
-    
-    app.get('/', () => {
-        return { 
-            status: "Dolphin IoT Gateway: ACTIVE",
-            board: "NodeMCU (ESP8266)",
-            port: "COM5"
-        };
+    app.get('/', (req, res) => {
+        res.json({
+            status:  'Dolphin IoT Gateway: ACTIVE',
+            board:   'NodeMCU / ESP8266',
+            port,
+        });
     });
 
-    // API बाट LED कन्ट्रोल गर्ने
-    app.post('/led', async (ctx) => {
-        const { on } = ctx.body;
-        await board.gpio.write(2, on ? 0 : 1); // NodeMCU active LOW
-        return { success: true, led: on ? "ON" : "OFF" };
+    // POST /led   { "on": true }
+    app.post('/led', async (req, res) => {
+        const { on } = req.body;
+        await board.gpio.write(2, on ? 0 : 1); // NodeMCU active-LOW
+        res.json({ success: true, led: on ? 'ON' : 'OFF' });
+    });
+
+    // GET /sensor
+    app.get('/sensor', async (req, res) => {
+        const value = await board.adc.read(0);
+        res.json({ pin: 0, value });
     });
 });
 
-// ४. स्टार्ट
-iot.start();
+iot.start().catch((e) => {
+    console.error('❌ Startup error:', e.message);
+    process.exit(1);
+});

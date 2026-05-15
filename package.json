@@ -1,14 +1,25 @@
 {
   "name": "dolphin-hardware",
-  "version": "2.0.0",
-  "description": "Professional JS-to-Binary Hardware Framework",
+  "version": "2.1.0",
+  "description": "Professional JS-to-Binary Hardware Framework — write JS, deploy to microcontrollers",
   "type": "module",
   "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./core/*": "./core/*.js",
+    "./compiler/*": "./compiler/*.js"
+  },
   "bin": {
     "dolphin-hw": "./bin/cli.js"
   },
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "dependencies": {
     "acorn": "^8.11.3",
+    "@serialport/parser-readline": "^12.0.0",
     "serialport": "^12.0.0"
-  }
+  },
+  "keywords": ["iot", "arduino", "esp32", "hardware", "serial", "firmware"],
+  "license": "MIT"
 }

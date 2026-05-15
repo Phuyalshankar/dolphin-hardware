@@ -1,31 +1,37 @@
-'use strict';
 /**
- * Example: Read analog sensor (potentiometer / LDR) as live stream
+ * Example: Stream analog sensor (potentiometer / LDR) data live.
  *
- * Run: node examples/analog_stream.js COM3
+ * Usage: node examples/analog_stream.js [port]
+ *   node examples/analog_stream.js COM3
+ *   node examples/analog_stream.js /dev/ttyUSB0
+ *
+ * Requires dolphin_bridge.ino flashed to the board.
  */
 
-const { Board } = require('../index');
+import { Board } from '../index.js';
 
 const port = process.argv[2] || 'COM3';
 
 async function main() {
-    const board = await Board.connect(port);
-    console.log('Streaming ADC pin A0 — press Ctrl+C to stop\n');
+    await Board.connect(port);
+    console.log('📡 Streaming ADC pin A0 — press Ctrl+C to stop\n');
 
-    // Stream analog data every 100ms
-    await board.adc.stream(0, 100, (value) => {
-        const bar = '█'.repeat(Math.floor(value / 40));
-        process.stdout.write(`\rA0: ${String(value).padStart(4)} ${bar}   `);
+    await Board.adc.stream(0, 100, (value) => {
+        const filled = Math.floor(value / 40);
+        const bar    = '█'.repeat(filled).padEnd(26, '░');
+        process.stdout.write(`\rA0: ${String(value).padStart(4)}  [${bar}]  `);
     });
 
-    // Keep process alive
     process.on('SIGINT', async () => {
-        await board.adc.stop(0);
-        await board.disconnect();
-        console.log('\nStopped.');
+        console.log('\n\nStopping stream...');
+        await Board.adc.stop(0);
+        await Board.disconnect();
+        console.log('Disconnected.');
         process.exit(0);
     });
 }
 
-main().catch(console.error);
+main().catch((e) => {
+    console.error('❌', e.message);
+    process.exit(1);
+});
